@@ -1,0 +1,12 @@
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local EndTurn = ReplicatedStorage.Remotes.EndTurn
+local TurnManager = require(script.Parent.TurnManager)
+
+EndTurn.OnServerEvent:Connect(function(player)
+	-- only allow ending turn during Draw phase (optional)
+	if TurnManager.CurrentPhase ~= "Draw" then return end
+
+	if player == TurnManager:GetCurrentPlayer() then
+		TurnManager:EndTurn()
+	end
+end)
