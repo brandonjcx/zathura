@@ -1,0 +1,112 @@
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Remotes = ReplicatedStorage:WaitForChild("Remotes")
+local PhaseTimer = Remotes:WaitForChild("PhaseTimer")
+local RequestPickColor = Remotes:WaitForChild("RequestPickColor")
+local ShowTurnOrder = Remotes:WaitForChild("ShowTurnOrder")
+
+local TurnManager = require(script.Parent:WaitForChild("TurnManager"))
+local PlayerManager = require(script.Parent:WaitForChild("PlayerManager"))
+local BoardManager = require(script.Parent:WaitForChild("BoardManager"))
+
+local MIN_PLAYERS = 2
+local STARTING_SOON_SECONDS = 30
+local PICK_COLOR_SECONDS = 25
+local TURN_ORDER_REVEAL_SECONDS = 10
+
+-- Color submissions stored here
+local chosen = {} -- [userId] = paletteIndex
+
+-- Receive picks
+Remotes.SubmitPickColor.OnServerEvent:Connect(function(player, paletteIndex)
+	if not PlayerManager:IsAlive(player) then return end
+	if chosen[player.UserId] then return end -- lock in once
+
+	if BoardManager:SetPlayerColor(player, paletteIndex) then
+		chosen[player.UserId] = paletteIndex
+	end
+end)
+
+local function waitForPlayers()
+	while #Players:GetPlayers() < MIN_PLAYERS do
+		PhaseTimer:FireAllClients("WAITING FOR PLAYERS", 1, "")
+		task.wait(1)
+	end
+end
+
+local function startingSoon()
+	PhaseTimer:FireAllClients("STARTING SOON", STARTING_SOON_SECONDS, "")
+	task.wait(STARTING_SOON_SECONDS)
+end
+
+local function pickColorPhase(alivePlayers)
+	PhaseTimer:FireAllClients("PICK A COLOUR", PICK_COLOR_SECONDS, "")
+	chosen = {}
+
+	-- assign pieces based on current alive players
+	BoardManager:ResetPieces()
+	BoardManager:AssignPiecesToPlayers(alivePlayers)
+
+	-- send palette to all clients
+	local palettePayload = {}
+	for i, c in ipairs(BoardManager.Palette) do
+		table.insert(palettePayload, { Index=i, Name=c.Name, Color=c.Color })
+	end
+	RequestPickColor:FireAllClients(palettePayload, PICK_COLOR_SECONDS)
+
+	-- wait window
+	task.wait(PICK_COLOR_SECONDS)
+
+	-- auto-assign anyone who didn't pick
+	BoardManager:AutoAssignRemaining(alivePlayers)
+end
+
+local function decideTurnOrder(alivePlayers)
+	PhaseTimer:FireAllClients("DECIDING TURN ORDER", TURN_ORDER_REVEAL_SECONDS, "")
+
+	-- build an array of info for UI
+	local order = {}
+	for _, plr in ipairs(alivePlayers) do
+		table.insert(order, plr)
+	end
+
+	-- final shuffle
+	for i = #order, 2, -1 do
+		local j = math.random(i)
+		order[i], order[j] = order[j], order[i]
+	end
+
+	-- send to UI (clients will animate fake shuffles for 10s, then show final)
+	local uiPayload = {}
+	for _, plr in ipairs(order) do
+		local cinfo, idx = BoardManager:GetColorInfoForPlayer(plr)
+		table.insert(uiPayload, {
+			UserId = plr.UserId,
+			Name = plr.Name,
+			Color = cinfo and cinfo.Color or Color3.fromRGB(255,255,255),
+			ColorIndex = idx or 0,
+		})
+	end
+
+	ShowTurnOrder:FireAllClients(uiPayload, TURN_ORDER_REVEAL_SECONDS)
+
+	task.wait(TURN_ORDER_REVEAL_SECONDS)
+
+	-- now actually start the game using THIS final order
+	TurnManager:StartGame(order)
+end
+
+task.wait(2)
+
+waitForPlayers()
+startingSoon()
+
+-- build alive list from PlayerManager (should already be tracking)
+local alivePlayers = {}
+for _, p in ipairs(PlayerManager.AlivePlayers) do
+	table.insert(alivePlayers, p)
+end
+
+pickColorPhase(alivePlayers)
+decideTurnOrder(alivePlayers)
